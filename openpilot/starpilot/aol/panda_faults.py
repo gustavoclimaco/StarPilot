@@ -31,6 +31,22 @@ def _diagnostic_mask(cp):
       return (1 << 3) if (int(cp.flags) == int(recorded_flags) and
                          len(cp.safetyConfigs) == 1 and int(cp.safetyConfigs[0].safetyParam) == 0xC02 and cp.alternativeExperience == 32 and
                          qualified(cp, marked_only=True)) else 0
+    if cp.brand == 'gwm':
+      from opendbc.car.gwm.values import CAR as GWM_CAR, GwmFlags
+      # LOCAL RECORD, NOT AN UPSTREAM QUALIFICATION. The Haval H6 GT reports the
+      # CAN2 interrupt-rate diagnostic continuously on this harness: 1789/1789
+      # panda samples on route 0000010d--76abc86b0b (openpilot 0.11.2, lateral and
+      # longitudinal both working on road) and 3547/3601 on 00000002--f52630c7b2.
+      # It is not traffic volume: bus 2 carries ~110 msg/s total (72 RX + 37 TX)
+      # against the 16000/s threshold, i.e. 0.7%, measured on those same routes.
+      # There is deliberately no qualified() gate here because this port has not
+      # been through the upstream qualification process - do not read this entry
+      # as one. Only the reported CAN2 bit is exempt; every other fault and every
+      # other bit still blocks.
+      return (1 << 3) if (cp.carFingerprint == GWM_CAR.GWM_HAVAL_H6 and
+                          len(cp.safetyConfigs) == 1 and
+                          int(cp.safetyConfigs[0].safetyParam) == int(GwmFlags.LONG_CONTROL) and
+                          cp.openpilotLongitudinalControl) else 0
     from opendbc.car.gm.aol import qualified_gm
     from opendbc.car.gm.values import CAR, is_volt_sdgm_profile, is_bolt_present_no_acc_pedal_profile
     if cp.brand != 'gm' or len(cp.safetyConfigs) != 1:

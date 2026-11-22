@@ -26,14 +26,24 @@ def _admitted(cp) -> bool:
 
 def policy_for(cp) -> AolVehiclePolicy:
   admitted = _admitted(cp)
-  # runtime_supported + normal_runtime_supported + physical_stalk_owner is what
-  # feature_runtime.enabled() needs to turn AOL on without a per-axis opt-in;
-  # tesla uses the same stalk-owner path. distance_personality is what makes
-  # card.py build the follow-distance tracker that reads our gap buttonEvents.
-  return AolVehiclePolicy(runtime_supported=admitted,
-                          normal_runtime_supported=admitted,
-                          physical_stalk_owner=admitted,
-                          distance_personality=admitted,
+  # Only distance_personality for now, which is what makes card.py build the
+  # follow-distance tracker that reads our gap buttonEvents.
+  #
+  # runtime_supported is deliberately OFF. Turning it on sets aol_replay, and
+  # controlsd then lists 'aolAxisState' and 'aolSafetyWire' in its *required*
+  # services - they are not in the optional/ignore set there. pandad only
+  # publishes a valid aolSafetyWire from a panda axis status, which needs an
+  # AolSafetyPolicy registered in opendbc/safety/modes/gwm.h; without one the
+  # wire never goes valid, controlsd stops validating, selfdrived sees
+  # controlsState invalid and raises commIssue as noEntry + softDisable. That
+  # was measured on route 00000005--3fb9b5466e: commIssue continuously from
+  # 13s to 195s and selfdriveState stuck at disabled for the whole drive.
+  #
+  # So AOL needs the panda side first. The host-side fallback is real -
+  # lateral_controls_allowed() returns plain controls_allowed when aol_policy
+  # is NULL, and gwm.h already holds that latch across a brake press - but the
+  # host AOL runtime will not run on that fallback alone.
+  return AolVehiclePolicy(distance_personality=admitted,
                           lkas_button_supported=False)
 
 

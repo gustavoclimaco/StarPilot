@@ -45,7 +45,23 @@ def policy_for(cp) -> AolVehiclePolicy:
   # that needs no per-axis opt-in, and it is literally true here.
   # distance_personality makes card.py build the follow-distance tracker that
   # consumes the gap buttonEvents.
-  return AolVehiclePolicy(runtime_supported=admitted,
+  # intent_supported is load-bearing too, and not for the reason the name
+  # suggests. card.py computes
+  #   aol_qualified = settings is not None and (... or physical_stalk_owner or ...)
+  #                   and intent_supported and not CP.passive
+  # and only inside `if self.aol_qualified:` does it run
+  #   CP.alternativeExperience |= policy.alternative_experience_addition
+  # So with intent_supported off the 32 never reaches the panda, gwm_init sees
+  # alternative_experience == 0, the policy never registers, pandad reports no
+  # axis status, aolSafetyWire stays invalid and commIssue blocks engagement.
+  # Measured exactly that on route 00000007--12a69c8247: panda in safety_mode 40
+  # with param 1 but alternative_experience 0, and commIssue at 12.1s.
+  #
+  # It does not drag in a bespoke intent: aol/vehicle.create_intent falls back to
+  # the generic AolCardIntent when the port exposes no create_intent, which is
+  # the case here.
+  return AolVehiclePolicy(intent_supported=admitted,
+                          runtime_supported=admitted,
                           normal_runtime_supported=admitted,
                           physical_stalk_owner=admitted,
                           distance_personality=admitted,

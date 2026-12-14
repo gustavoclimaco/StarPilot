@@ -16,6 +16,14 @@ DISTANCE_REDUCE, DISTANCE_INCREASE = 1, 2
 BUTTONS_DICT = {DISTANCE_REDUCE: ButtonType.gapAdjustCruise,
                 DISTANCE_INCREASE: ButtonType.gapAdjustCruise}
 
+# How long after one tap of the activation stalk a second tap still counts as a
+# double tap, in 100 Hz frames. Measured falling-edge to falling-edge on route
+# 0000004c--e979d5991d: the four double taps in that hour sat at 0.09-0.12 s of
+# gap on top of a ~0.15 s second pull, so ~0.25 s end to end. 60 frames (0.6 s)
+# leaves better than a 2x margin without reaching the 1.39 s shortest deliberate
+# pause between two separate activations in the same log.
+DOUBLE_TAP_WINDOW = 60
+
 
 class CarState(CarStateBase):
   def __init__(self, CP):
@@ -42,6 +50,12 @@ class CarState(CarStateBase):
     self.cruise_state_2 = 0
 
     self.prev_distance_button = 0
+
+    # Double tap of the activation stalk -> restore the previous set speed.
+    # Consumed (and cleared) by CarController, which replays it to the ACC ECU.
+    self.resume_prev_speed_request = False
+    self.frames_since_tap = DOUBLE_TAP_WINDOW + 1
+    self.main_on_at_pair_start = False
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -162,7 +176,30 @@ class CarState(CarStateBase):
       self.acc_enabled = False
 
     self.is_activation_lever_pulled = bool(cp.vl["STEER_AND_AP_STALK"]["AP_ENABLE_COMMAND"])
-    if not self.is_activation_lever_pulled and self.prev_activation_lever_pulled:
+    tap_completed = self.prev_activation_lever_pulled and not self.is_activation_lever_pulled
+
+    # Two taps of the activation stalk restore the previous set speed. The car
+    # natively binds that to holding the stalk up for ~3 s; a double tap is far
+    # easier in traffic, and the gesture was otherwise unused.
+    #
+    # The pair only counts while main_on was ALREADY latched before its first
+    # tap. Engaging from cold is itself frequently a double tap - 4 of the 9
+    # activations on route 0000004c were pairs - and those must stay a plain
+    # engage, never a speed restore. main_on rather than acc_enabled is the
+    # right gate because the brake clears only acc_enabled: after a brake the
+    # system is still on, and restoring the previous speed is exactly what a
+    # double tap should do there.
+    if tap_completed:
+      if self.frames_since_tap <= DOUBLE_TAP_WINDOW and self.main_on_at_pair_start:
+        self.resume_prev_speed_request = True
+        self.main_on_at_pair_start = False  # one restore per pair, no chaining
+      else:
+        self.main_on_at_pair_start = self.main_on
+      self.frames_since_tap = 0
+    else:
+      self.frames_since_tap = min(self.frames_since_tap + 1, DOUBLE_TAP_WINDOW + 1)
+
+    if tap_completed:
       self.main_on = True
       self.acc_enabled = True
     self.prev_activation_lever_pulled = self.is_activation_lever_pulled

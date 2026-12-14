@@ -29,6 +29,17 @@ RESUME_PULSE_FRAMES = 20
 RESUME_ACCEL_THRESHOLD = 0.05  # m/s^2
 RESUME_RETRY_FRAMES = 50       # 0.5 s at 100 Hz
 
+# Set-speed restore, driven by the double tap CarState reports. The stock
+# gesture is holding the activation stalk up for ~3 s, so we replay exactly
+# that on the stalk stream the ACC ECU sees: the same AP_ENABLE_COMMAND line
+# the Stop & Go pulse already uses, just held far longer.
+#
+# 300 frames = 3.0 s at 100 Hz, matching the hold the driver performs by hand.
+# No route recorded so far contains a manual hold to measure against - the
+# longest pull in the hour of route 0000004c is 0.20 s - so if the ECU ignores
+# this, the hold length is the first thing to raise.
+SET_RESTORE_HOLD_FRAMES = 300
+
 # Rolling counters on this platform wrap at 15, not 16: every stock stream
 # walks 0..14 and never emits 15 (verified on route 000000f3--91956bcc4b--64:
 # the stalk, STEER_CMD from the camera and ACC.COUNTER2 all roll 14 -> 0).
@@ -50,6 +61,9 @@ class CarController(CarControllerBase):
     self.resume_required = False
     self.resume_counter = 0   # frames left to pulse AP_ENABLE_COMMAND
     self.resume_cooldown = 0  # frames until another pulse may fire
+
+    # Set-speed restore state (double tap of the activation stalk)
+    self.set_restore_counter = 0  # frames left to hold AP_ENABLE_COMMAND
 
     # Free-running counter for the intercepted stalk stream. The panda fwd hook
     # blocks the stock STEER_AND_AP_STALK from reaching the camera, so openpilot
@@ -118,11 +132,33 @@ class CarController(CarControllerBase):
           self.resume_counter = 0
     # ----------------------------------------------------------------------
 
+    # -- Set-speed restore on double tap (100 Hz) --------------------------
+    # CarState raises the request on the second tap; consume it here so a
+    # single gesture can only ever start one hold.
+    if CS.resume_prev_speed_request:
+      CS.resume_prev_speed_request = False
+      # Starting a hold while the Stop & Go pulse is mid-flight would merge the
+      # two into one longer-than-intended press, so let that pulse finish.
+      if self.set_restore_counter == 0 and not self.resume_required:
+        self.set_restore_counter = SET_RESTORE_HOLD_FRAMES
+
+    # The driver releasing a real hold is what ends the stock gesture; a
+    # synthesised one has to end itself on anything that means "stop". Cancel
+    # and the brake both win outright, and so does the system going off.
+    if self.set_restore_counter > 0:
+      if CC.cruiseControl.cancel or CS.out.brakePressed or not CS.main_on:
+        self.set_restore_counter = 0
+      else:
+        self.set_restore_counter -= 1
+
+    send_set_restore = self.set_restore_counter > 0
+    # ----------------------------------------------------------------------
+
     # Stalk stream to the camera (100 Hz, every frame). The stock copy is
     # blocked by the panda fwd hook, so this is the only STEER_AND_AP_STALK
     # the camera sees: continuous counter, valid CRC, with AP_ENABLE_COMMAND
-    # flipped during the Stop & Go resume pulse and AP_CANCEL_COMMAND on
-    # cancel. No interleaving, no duplicate counters.
+    # flipped during the Stop & Go resume pulse and the set-speed restore hold,
+    # and AP_CANCEL_COMMAND on cancel. No interleaving, no duplicate counters.
     self.stalk_counter = (self.stalk_counter + 1) % STALK_COUNTER_CYCLE
     can_sends.append(gwmcan.create_buttons_command(
       self.packer,
@@ -130,7 +166,7 @@ class CarController(CarControllerBase):
       self.stalk_counter,
       CS.steer_and_ap_stalk_msg,
       cancel_command=CC.cruiseControl.cancel,
-      resume_command=send_resume,
+      resume_command=send_resume or send_set_restore,
     ))
 
     if self.frame % 2 == 0:  # 50 Hz
